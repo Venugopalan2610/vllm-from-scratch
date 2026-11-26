@@ -27,7 +27,29 @@ def cached_generate(model, tokenizer, prompt: str, max_tokens: int) -> list[int]
         it from the length of the cache. When you write your own attention in
         stage 07, you must give it yourself. Note that dependency now.
     """
-    raise NotImplementedError("stage 02: implement cached_generate")
+    def fetch_stop_tokens(model):
+        stop_tokens = model.generation_config.eos_token_id
+        if isinstance(stop_tokens, list):
+            return stop_tokens
+        return [stop_tokens]
+    output = []
+    device = next(model.parameters()).device
+    token_ids = tokenizer.encode(prompt, return_tensors="pt").to(device)
+    prefill = model(token_ids, use_cache=True)
+    cache = prefill.past_key_values
+    next_token = prefill.logits[:, -1].argmax(dim=-1, keepdim=True)
+    if next_token in (fetch_stop_tokens(model)):
+        return output
+    output.append(next_token.item())
+    for _ in range(max_tokens - 1):
+        out = model(next_token, past_key_values=cache, use_cache=True)
+        next_token = out.logits[:, -1].argmax(dim=-1, keepdim=True)
+        cache = out.past_key_values
+        if next_token in (fetch_stop_tokens(model)):
+            break
+        output.append(next_token.item())
+    
+    return output
 
 
 def kv_bytes_per_token(config) -> int:
@@ -40,4 +62,6 @@ def kv_bytes_per_token(config) -> int:
     this number. head_dim can be a field of the config, or hidden_size //
     num_attention_heads.
     """
-    raise NotImplementedError("stage 02: implement kv_bytes_per_token")
+    head_dim = (getattr(config, "head_dim", None) or config.hidden_size // config.num_key_value_heads)
+    bytes_per_value = 2
+    return 2 * config.num_hidden_layers * config.num_key_value_heads * head_dim * bytes_per_value
