@@ -134,3 +134,30 @@ def test_the_picture_map_names_only_real_stages():
     named = set(LABEL.findall(pictures()["map"].art))
     assert not named - real, f"the map names stages that do not exist: {named - real}"
     assert not real - named, f"the map leaves out these stages: {real - named}"
+
+
+@pytest.mark.parametrize("stage", all_stages(), ids=lambda stage: stage["id"])
+def test_guide_marks_the_stage_on_the_map(stage, capsys):
+    """YOU ARE HERE must show the place on the map, not only name a file.
+    An arrow is at each row with the stage number, and the arrows agree with
+    the boxes that `layer:` names. The arrows must not need color."""
+    from runner import cli
+    from runner.pictures import BOXES, HERE, LABEL
+
+    cli.print_you_are_here([stage], stage, {"completed": []})
+    printed = re.sub(r"\033\[\d+m", "", capsys.readouterr().out).splitlines()
+    rows = {line[len(HERE):]: line.startswith(HERE) for line in printed}
+
+    numbered = [row for row in pictures()["map"].art.splitlines()
+                if label(stage) in LABEL.findall(row)]
+    assert numbered and all(rows[row] for row in numbered)
+
+    box, marked_boxes = None, set()
+    for row in pictures()["map"].art.splitlines():
+        box = next((name for name in BOXES if row[2:].startswith(name + " ")),
+                   box if row.startswith("|") else None)
+        if rows[row] and box:
+            marked_boxes.add(box)
+    named_boxes = {name for name in BOXES if name in stage["layer"]}
+    assert named_boxes <= marked_boxes, (
+        f"`layer:` names {named_boxes}, but the arrows are in {marked_boxes}")

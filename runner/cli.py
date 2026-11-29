@@ -409,6 +409,30 @@ def print_picture(stage, progress, title="THE PICTURE"):
         print("  " + paint(line, "cyan"))
 
 
+def print_you_are_here(ladder, stage, progress):
+    """The map of the engine, with an arrow at each row of this stage. The
+    arrow is text, so it also shows on a terminal with no color."""
+    label = stage_label(stage)
+    heading("YOU ARE HERE")
+    print(wrap(stage["layer"]))
+    picture = pictures.load().get("map")
+    if picture is not None:
+        done = {stage_label(item) for item in ladder
+                if item["id"] in progress["completed"]} - {label}
+        print("\n  " + paint(pictures.HERE.strip(), "yellow", "bold")
+              + paint(f" marks stage {label}. The numbers are stages.", "dim") + "\n")
+        for row, is_here in pictures.map_rows(picture.art, label, stage["layer"]):
+            if is_here:
+                # LABEL has one group, so the odd parts are the stage labels.
+                row = "".join(part if index % 2 else paint(part, "bold")
+                              for index, part in enumerate(pictures.LABEL.split(row)))
+                gutter = paint(pictures.HERE, "yellow", "bold")
+            else:
+                gutter = pictures.NOT_HERE
+            print(gutter + pictures.color_map(row, done, label, paint))
+    print("\n  " + paint("docs/MAP.md explains each box.", "dim"))
+
+
 def print_notebooks(stage):
     label = stage_label(stage)
     nbs = notebooks_for_stage(label)
@@ -455,8 +479,7 @@ def cmd_guide(ladder, progress, stage_id=None):
         momentum.record_action(progress, stage["id"])     # active time, see momentum.py
         save_progress(progress)
     print_stage_banner(stage, progress, progress_counts(ladder, progress)[1])
-    heading("YOU ARE HERE")
-    print(wrap(stage["layer"] + ".   The map: docs/MAP.md"))
+    print_you_are_here(ladder, stage, progress)
     heading("THE PROBLEM THAT ASKS FOR THIS STAGE")
     print(wrap(" ".join(stage["because"].split())))
     heading("WHAT IS GIVEN")

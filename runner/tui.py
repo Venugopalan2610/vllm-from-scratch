@@ -278,6 +278,17 @@ class VcTUI:
         lines += [(line, curses.color_pair(1)) for line in art]
         return lines
 
+    def map_lines(self, stage):
+        """The map of the engine, with an arrow at each row of this stage.
+        The arrow is on the left, so a narrow pane does not cut it."""
+        picture = self.pictures.get("map")
+        if picture is None:
+            return []
+        return [((pictures.HERE if is_here else pictures.NOT_HERE) + row,
+                 curses.color_pair(3) | curses.A_BOLD if is_here else curses.color_pair(1))
+                for row, is_here in pictures.map_rows(
+                    picture.art, stage_label(stage), stage.get("layer", ""))]
+
     def solution(self, stage):
         """The reference files of the stage on this track, cached. It reads
         only what is already here: a fetch would print over the screen."""
@@ -314,8 +325,10 @@ class VcTUI:
                      (f"DIFFICULTY: {'★' * stage['difficulty']}"
                       f"{'☆' * (5 - stage['difficulty'])}", plain),
                      (f"FILES:      {', '.join(stage_files(stage, self.progress))}", plain),
-                     (f"YOU ARE HERE: {stage.get('layer', '')}", plain),
-                     ("", 0), ("THE PROBLEM THAT ASKS FOR THIS STAGE", head)]
+                     ("", 0), ("YOU ARE HERE", head)]
+            lines += para(stage.get("layer", "")) + [("", 0)]
+            lines += self.map_lines(stage)
+            lines += [("", 0), ("THE PROBLEM THAT ASKS FOR THIS STAGE", head)]
             lines += para(stage.get("because", ""))
             lines += [("", 0), ("WHAT IS GIVEN", head)]
             for item in stage.get("given", []):
