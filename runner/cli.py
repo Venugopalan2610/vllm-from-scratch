@@ -37,9 +37,12 @@
 
 import ast
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -292,31 +295,94 @@ def checks_for(stage, progress):
     return checks
 
 
-def _count(pattern, output):
-    found = re.search(pattern, output)
-    return int(found.group(1)) if found else 0
+@dataclass
+class CheckCounts:
+    """The result of one run. failed includes the errors.
+
+    runner/check_report.py counts the results inside pytest. Do not search
+    the output for them: the learner's code can print "3 passed"."""
+    passed: int = 0
+    failed: int = 0
+    skipped: int = 0
+
+    @property
+    def ran(self):
+        return self.passed + self.failed
+
+    def summary(self):
+        """(text, styles) for the last line of a run.
+
+        It says ALL only when each check ran and passed. A skipped check
+        tested nothing, so it must not look like a pass."""
+        if self.ran + self.skipped == 0:
+            return "NO CHECKS RAN", ("red", "bold")
+        if self.failed:
+            text = f"{self.passed} passed, {self.failed} FAILED"
+            style = "red"
+        elif not self.skipped:
+            return f"ALL {self.passed} CHECKS PASSED", ("green", "bold")
+        else:
+            text = f"{self.passed} passed"
+            style = "yellow"
+        if self.skipped:
+            text += f", {self.skipped} SKIPPED (a skipped check tested nothing)"
+        return text, (style, "bold")
 
 
-def run_checks(stage, progress):
-    """-> (return code, passed, failed, pytest output)."""
+def run_checks(stage, progress, on_line=None):
+    """-> (return code, CheckCounts, the full output).
+
+    Call on_line with each line of the report as soon as it comes."""
     directory = test_dir(stage)
     if not directory.exists():
-        return 1, 0, 0, f"No checks written for {stage['id']}."
-    result = subprocess.run(
-        [str(PYTHON), "-m", "pytest", str(directory), "-q", "--timeout=900",
-         "--no-header", "-rN", "--backend", progress["backend"]],
-        cwd=ROOT, capture_output=True, text=True)
-    output = result.stdout + result.stderr
-    failed = _count(r"(\d+) failed", output) + _count(r"(\d+) error", output)
-    return result.returncode, _count(r"(\d+) passed", output), failed, output
+        message = f"No checks written for {stage['id']}."
+        if on_line:
+            on_line(message)
+        return 1, CheckCounts(), message
+    with tempfile.TemporaryDirectory() as folder:
+        counts_file = Path(folder) / "counts.json"
+        environment = {**os.environ, "VC_COUNTS_FILE": str(counts_file)}
+        # -qq and --no-summary remove the pytest summary. The plugin already
+        # printed each failure and each warning. --tb=short keeps the failed
+        # lines and the messages, and leaves out the dumps of the arguments: the
+        # tokenizer alone is hundreds of lines.
+        process = subprocess.Popen(
+            [str(PYTHON), "-m", "pytest", str(directory), "-qq", "--timeout=900",
+             "--no-header", "--no-summary", "--tb=short", "-p", "runner.check_report",
+             "--backend", progress["backend"]],
+            cwd=ROOT, env=environment, text=True, errors="replace",
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        lines = []
+        with process:
+            for line in process.stdout:
+                lines.append(line)
+                if on_line:
+                    on_line(line.rstrip("\n"))
+        counts = CheckCounts()
+        if counts_file.exists():        # no file: pytest stopped before the end
+            counts = CheckCounts(**json.loads(counts_file.read_text()))
+    return process.returncode, counts, "".join(lines)
 
 
-def show_failures(output, passed, failed, stage_files_text):
-    body = output.split("= FAILURES =")[-1] if "FAILURES" in output else output
-    print(body.strip()[:4000])
-    print("\n" + paint(f"  {passed}/{passed + failed} checks pass", "red", "bold"))
-    print("\n  " + paint(f"Spec: {stage_files_text}   |   ./vc guide   |   "
-                         f"./vc peek", "dim") + "\n")
+ALL_SKIPPED = ("Every check skipped, so nothing tested your code. Read the "
+               "reason next to each SKIP, correct it, and run the checks again.")
+
+
+def can_submit(return_code, counts):
+    """A stage needs no failure AND one or more checks that passed.
+
+    pytest returns 0 when every check skips, so the return code is not
+    sufficient. Some skips are permitted: some checks need GPU counters that
+    many machines do not have."""
+    return return_code == 0 and counts.passed > 0
+
+
+def print_summary(return_code, counts):
+    text, styles = counts.summary()
+    print(paint("  " + text, *styles))
+    if return_code and not counts.failed:
+        print(paint(f"  pytest stopped with exit code {return_code}. "
+                    "Read the output above.", "red", "bold"))
 
 
 # ---------------------------------------------------------------- output
@@ -511,18 +577,22 @@ def print_run_header(title, stage, progress):
 
 
 def run_and_record(stage, progress):
-    """Run the checks, and add the run to the history of the stage.
-    -> (return code, passed, failed, output, RunResult or None)."""
-    return_code, passed, failed, output = run_checks(stage, progress)
+    """Run the checks, print the report as it comes, and add the run to the
+    history of the stage. -> (return code, CheckCounts, RunResult or None)."""
+    return_code, counts, _ = run_checks(
+        stage, progress, on_line=lambda line: print(line, flush=True))
+    print_summary(return_code, counts)
     result = None
-    if passed + failed:          # 0 and 0 means that pytest did not start
-        result = momentum.record_run(progress, stage["id"], passed, passed + failed)
+    if counts.ran:               # 0 means that no check ran
+        result = momentum.record_run(progress, stage["id"], counts.passed, counts.ran)
         save_progress(progress)
-    return return_code, passed, failed, output, result
+    return return_code, counts, result
 
 
-def report_failure(stage, progress, passed, failed, output, result):
-    show_failures(output, passed, failed, " and ".join(stage_files(stage, progress)))
+def report_failure(stage, progress, result):
+    spec = " and ".join(stage_files(stage, progress))
+    print("\n  " + paint(f"Spec: {spec}   |   ./vc guide   |   ./vc peek",
+                         "dim") + "\n")
     if result is None:
         return
     say(momentum.after_run(result))
@@ -537,11 +607,15 @@ def cmd_test(ladder, progress, stage_id=None):
     if not stage:
         return 1
     print_run_header("Stage", stage, progress)
-    return_code, passed, failed, output, result = run_and_record(stage, progress)
+    return_code, counts, result = run_and_record(stage, progress)
     if return_code != 0:
-        report_failure(stage, progress, passed, failed, output, result)
+        report_failure(stage, progress, result)
         return return_code
-    print(paint(f"  ALL {passed} CHECKS PASSED", "green", "bold"))
+    if not can_submit(return_code, counts):
+        print("\n" + paint(wrap(ALL_SKIPPED), "yellow"))
+        print("  " + paint("./vc submit refuses this stage until a check "
+                           "passes.", "dim") + "\n")
+        return 0
     print("\n  " + paint("./vc submit", "cyan") + " to bank it and open the "
           "next stage.\n")
     return 0
@@ -570,14 +644,17 @@ def cmd_submit(ladder, progress):
                            "inference engine inspired by vLLM.", "bold") + "\n")
         return 0
     print_run_header("Submission: stage", stage, progress)
-    return_code, passed, failed, output, result = run_and_record(stage, progress)
+    return_code, counts, result = run_and_record(stage, progress)
     if return_code != 0:
-        report_failure(stage, progress, passed, failed, output, result)
+        report_failure(stage, progress, result)
         print(paint("  NOT SUBMITTED", "red", "bold") + "  "
               + paint("fix them and run ./vc submit again", "dim") + "\n")
         return 1
+    if not can_submit(return_code, counts):
+        print("\n" + paint(wrap(ALL_SKIPPED), "yellow"))
+        print("\n" + paint("  NOT SUBMITTED", "red", "bold") + "\n")
+        return 1
 
-    print(paint(f"  ALL {passed} CHECKS PASSED", "green", "bold"))
     commit_stage(stage, progress)
     progress["completed"].append(stage["id"])
     save_progress(progress)

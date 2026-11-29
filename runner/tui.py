@@ -20,7 +20,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from runner.cli import (
+    ALL_SKIPPED,
     BACKENDS,
+    can_submit,
     checks_for,
     commit_stage,
     current_stage,
@@ -131,6 +133,10 @@ class VcTUI:
         except curses.error:
             pass
 
+    def add_console_line(self, line):
+        """curses cannot show the color codes, so remove them."""
+        self.console_lines.append(re.sub(r"\033\[[\d;]*m", "", line))
+
     def run_stage_test(self, stage):
         """Run pytest for the stage and update console."""
         self.is_running = True
@@ -140,15 +146,18 @@ class VcTUI:
         self.console_lines.append(f"--- Testing Stage {stage_label(stage)}: {stage_name(stage, self.progress)} ---")
 
         def worker():
-            code, passed, failed, output = run_checks(stage, self.progress)
-            self.console_lines.extend(output.splitlines())
-            if code == 0:
+            code, counts, _ = run_checks(stage, self.progress, self.add_console_line)
+            summary, _ = counts.summary()
+            if code == 0 and not can_submit(code, counts):
+                self.console_lines += ["", f">>> {summary} <<<", ALL_SKIPPED]
+                self.status_message = f"Stage {stage_label(stage)}: every check skipped. It cannot be submitted."
+            elif code == 0:
                 self.console_lines.append("")
-                self.console_lines.append(f">>> SUCCESS: ALL {passed} CHECKS PASSED! <<<")
-                self.status_message = f"Stage {stage_label(stage)} passed ({passed} checks). Ready to submit [s]!"
+                self.console_lines.append(f">>> {summary} <<<")
+                self.status_message = f"Stage {stage_label(stage)} {summary}. Ready to submit [s]!"
             else:
                 self.console_lines.append("")
-                self.console_lines.append(f">>> FAILED: {failed} checks failed. <<<")
+                self.console_lines.append(f">>> FAILED: {summary} (pytest exit code {code}) <<<")
                 self.status_message = f"Stage {stage_label(stage)} failed. Fix errors and retry [t]."
             self.is_running = False
 
@@ -168,14 +177,15 @@ class VcTUI:
         self.active_tab = 4  # Switch to console
 
         def worker():
-            code, passed, failed, output = run_checks(stage, self.progress)
-            self.console_lines.extend(output.splitlines())
-            if code == 0:
+            code, counts, _ = run_checks(stage, self.progress, self.add_console_line)
+            summary, _ = counts.summary()
+            if can_submit(code, counts):
                 commit_stage(stage, self.progress)
                 if stage["id"] not in self.progress["completed"]:
                     self.progress["completed"].append(stage["id"])
                     save_progress(self.progress)
                 self.console_lines.append("")
+                self.console_lines.append(f">>> {summary} <<<")
                 self.console_lines.append(f">>> BANKED: Stage {stage_label(stage)} committed and submitted! <<<")
                 self.status_message = f"Stage {stage_label(stage)} complete! Next stage unlocked."
                 # Advance to next incomplete stage
@@ -184,8 +194,10 @@ class VcTUI:
                         self.selected_idx = i
                         break
             else:
+                if code == 0:
+                    self.console_lines += ["", ALL_SKIPPED]
                 self.console_lines.append("")
-                self.console_lines.append(f">>> SUBMISSION REJECTED: {failed} checks failed. <<<")
+                self.console_lines.append(f">>> SUBMISSION REJECTED: {summary} (pytest exit code {code}) <<<")
                 self.status_message = f"Submission failed for stage {stage_label(stage)}."
             self.is_running = False
 
@@ -376,10 +388,12 @@ class VcTUI:
             for item in self.console_lines:
                 for line in str(item).splitlines():
                     attr = plain
-                    if "SUCCESS" in line or "BANKED" in line or " passed" in line:
-                        attr = curses.color_pair(2) | curses.A_BOLD
-                    elif "FAILED" in line or "ERROR" in line or "REJECTED" in line:
+                    if "FAILED" in line or line.startswith("  FAIL ") or "ERROR" in line or "REJECTED" in line:
                         attr = curses.color_pair(4) | curses.A_BOLD
+                    elif "SKIPPED" in line or line.startswith("  SKIP "):
+                        attr = curses.color_pair(3) | curses.A_BOLD
+                    elif line.startswith("  PASS ") or "CHECKS PASSED" in line or "BANKED" in line:
+                        attr = curses.color_pair(2) | curses.A_BOLD
                     elif line.startswith("---") or line.startswith(">>>"):
                         attr = curses.color_pair(1) | curses.A_BOLD
                     lines.append((line, attr))

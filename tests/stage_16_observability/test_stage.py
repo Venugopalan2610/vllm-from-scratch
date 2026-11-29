@@ -111,7 +111,7 @@ def test_poisson_is_bursty_not_uniform():
         "no long gaps. This looks uniform, not Poisson.")
 
 
-def test_the_pareto_curve(capsys):
+def test_the_pareto_curve():
     """Information only: the exchange of throughput and latency as the batch
     grows.
 
